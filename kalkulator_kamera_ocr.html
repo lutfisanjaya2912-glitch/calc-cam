@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kalkulator Kamera OCR</title>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: Arial, sans-serif; background: #1e1510; color: #ffb74d; margin: 0; padding: 16px; }
+    .box { background: #2c1e18; border: 2px solid #d84315; border-radius: 14px; padding: 12px; margin-bottom: 12px; }
+    video { width: 100%; max-height: 280px; border-radius: 10px; background: #000; object-fit: cover; }
+    .expr { font-size: 16px; opacity: .9; min-height: 24px; text-align: right; overflow-wrap: anywhere; }
+    .total { font-size: 36px; font-weight: bold; text-align: right; margin-top: 6px; }
+    .row { display: flex; gap: 8px; margin-bottom: 12px; }
+    button { flex: 1; padding: 12px 8px; border: 0; border-radius: 10px; font-size: 15px; font-weight: bold; color: #fff; background: #e65100; }
+    button.sec { background: #455a64; }
+    button.clr { background: #c62828; }
+    button:disabled { opacity: .5; }
+    #status { font-size: 13px; color: #ffcc80; margin-top: 8px; line-height: 1.4; }
+    .small { font-size: 12px; color: #d7b89b; margin-top: 8px; }
+    #items { margin: 0; padding-left: 22px; color: #ffe0b2; }
+    .item { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid #594035; }
+    .item button { flex: 0 0 auto; padding: 6px 10px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <video id="video" autoplay playsinline muted></video>
+    <div id="status">Kamera belum aktif. Tekan "Buka Kamera".</div>
+    <div class="small">Arahkan kamera ke satu angka yang jelas, lalu tekan Scan Angka.</div>
+  </div>
+
+  <div class="row">
+    <button id="btnCam">Buka Kamera</button>
+    <button id="btnScan" disabled>Scan Angka</button>
+    <button id="btnClear" class="clr">CE</button>
+  </div>
+
+  <div class="box">
+    <div id="expr" class="expr"></div>
+    <div id="total" class="total">0</div>
+  </div>
+
+  <div class="box">
+    <strong>Angka terbaca</strong>
+    <div id="items"></div>
+  </div>
+
+  <canvas id="canvas" hidden></canvas>
+
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const statusEl = document.getElementById('status');
+    const exprEl = document.getElementById('expr');
+    const totalEl = document.getElementById('total');
+    const itemsEl = document.getElementById('items');
+    const btnCam = document.getElementById('btnCam');
+    const btnScan = document.getElementById('btnScan');
+    const btnClear = document.getElementById('btnClear');
+
+    let numbers = [];
+    let stream = null;
+    let scanning = false;
+
+    function formatNumber(n) {
+      return n.toLocaleString('id-ID');
+    }
+
+    function renderCalc() {
+      exprEl.textContent = numbers.length ? numbers.map(formatNumber).join(' + ') : '';
+      const sum = numbers.reduce((a, b) => a + b, 0);
+      totalEl.textContent = formatNumber(sum);
+      itemsEl.innerHTML = '';
+      numbers.forEach((num, index) => {
+        const row = document.createElement('div');
+        row.className = 'item';
+        const label = document.createElement('span');
+        label.textContent = `${index + 1}. ${formatNumber(num)}`;
+        const del = document.createElement('button');
+        del.className = 'sec';
+        del.textContent = 'Hapus';
+        del.onclick = () => {
+          numbers.splice(index, 1);
+          renderCalc();
+          statusEl.textContent = 'Angka dihapus.';
+        };
+        row.append(label, del);
+        itemsEl.appendChild(row);
+      });
+      if (!numbers.length) itemsEl.textContent = 'Belum ada angka yang dipindai.';
+    }
+
+    btnCam.onclick = async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        statusEl.textContent = 'Kamera tidak didukung di halaman ini. Buka melalui HTTPS atau localhost.';
+        return;
+      }
+      try {
+        if (stream) stream.getTracks().forEach(track => track.stop());
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false
+        });
+        video.srcObject = stream;
+        await video.play();
+        btnScan.disabled = false;
+        btnCam.textContent = 'Kamera Aktif';
+        statusEl.textContent = 'Kamera aktif. Arahkan ke satu angka, lalu tekan Scan Angka.';
+      } catch (e) {
+        statusEl.textContent = 'Gagal membuka kamera: ' + e.message + '. Pastikan izin kamera diberikan dan halaman dibuka lewat HTTPS/localhost.';
+      }
+    };
+
+    btnScan.onclick = async () => {
+      if (scanning || !video.videoWidth) return;
+      scanning = true;
+      btnScan.disabled = true;
+      statusEl.textContent = 'Membaca angka...';
+
+      try {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        const sw = Math.round(vw * 0.85);
+        const sh = Math.round(vh * 0.45);
+        const sx = Math.round((vw - sw) / 2);
+        const sy = Math.round((vh - sh) / 2);
+
+        canvas.width = sw * 2;
+        canvas.height = sh * 2;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+
+        const result = await Tesseract.recognize(canvas, 'eng', {
+          logger: m => {
+            if (m.status === 'recognizing text') {
+              statusEl.textContent = `Membaca angka... ${Math.round((m.progress || 0) * 100)}%`;
+            }
+          },
+          tessedit_char_whitelist: '0123456789.,',
+          preserve_interword_spaces: '1'
+        });
+
+        const text = result.data.text.replace(/\s+/g, ' ').trim();
+        const matches = text.match(/\d[\d.,]*/g) || [];
+        const candidate = matches
+          .map(s => s.replace(/[.,]/g, ''))
+          .filter(s => /^\d+$/.test(s))
+          .map(Number)
+          .find(n => Number.isSafeInteger(n));
+
+        if (candidate !== undefined) {
+          numbers.push(candidate);
+          renderCalc();
+          statusEl.textContent = 'Terbaca: ' + formatNumber(candidate);
+        } else {
+          statusEl.textContent = 'Angka belum terbaca. Dekatkan kamera, perbaiki cahaya, lalu coba lagi.';
+        }
+      } catch (e) {
+        statusEl.textContent = 'Error OCR: ' + e.message;
+      } finally {
+        scanning = false;
+        btnScan.disabled = !stream;
+      }
+    };
+
+    btnClear.onclick = () => {
+      numbers = [];
+      renderCalc();
+      statusEl.textContent = 'Semua angka dibersihkan.';
+    };
+
+    window.addEventListener('beforeunload', () => {
+      if (stream) stream.getTracks().forEach(track => track.stop());
+    });
+
+    renderCalc();
+  </script>
+</body>
+</html>
